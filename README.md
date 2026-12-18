@@ -6,7 +6,7 @@ A simple Splitwise-style bill splitting app built with React, TypeScript, Vite a
 
 - User registration and login using Supabase Auth sessions
 - Username + password UI, backed by Supabase email/password auth under the hood
-- Each user only sees their own saved bill sets using Supabase Row Level Security
+- Share bill sets with registered users from a dropdown
 - Add and remove group members
 - Add expenses in AUD by default, with a currency selector for future scaling
 - Choose who paid for each bill
@@ -39,7 +39,17 @@ npm run build
 
 This app stores each bill set as a separate row in `public.bill_groups`. The full bill splitter state for that bill set is stored in the `data jsonb` column.
 
-Each bill set row has a `user_id` column. RLS policies only allow the logged-in user to select, insert, update, or delete rows where `user_id = auth.uid()`.
+The owner and linked accounts in `shared_with` can view the group and add bills. Only the account that entered a bill can edit it. Only the group owner can delete bills, manage members, change settings, record settlements or delete the group. Guest names do not grant access.
+
+Under **Expenses**, select the pencil beside a bill you entered. Change the description, amount, date, payer or split, then select **Save changes**. The creator stays the same when the payer changes. Bills saved before the creator migration have no recorded author and remain read-only for editing.
+
+### Sharing a bill set
+
+- Click **New group**, name the group and select registered users from the dropdown or add guests by name. **Create group** saves the group with you as the first member and no previous expenses.
+- Open a group to automatically select all its members for the next split. **Manage members** opens the saved roster. **Save changes** saves membership and current bill changes. **Cancel** discards roster edits.
+- **Unlink** removes account access while keeping the person in past expenses. Select a matching account to link a guest without losing history.
+- Home lists only groups you own or belong to. Each group opens at `#/groups/<group-id>`. Use **All groups** to return home. Adding or deleting a bill saves the group automatically. Members can refresh the open group with **Refresh group** or by returning to the tab.
+- **Save private copy** copies the current owner's bill data without account links. Guest names alone never grant access.
 
 ### 1. Create a Supabase project
 
@@ -68,20 +78,19 @@ If you keep email confirmation enabled, newly registered users may not be able t
 
 ### 3. Create/update tables and RLS policies
 
-Open the Supabase SQL Editor and run the full contents of:
+Open the Supabase SQL Editor and run the following files in order. Skip the initial migration if you already installed the original SplitMate Auth schema.
 
-```txt
-supabase-setup.sql
-```
+1. [Initial migration](supabase/migrations/20261218002312_initial_splitmate.sql)
+2. [Group sharing migration](supabase/migrations/20261218010000_share_bill_groups.sql)
+3. [Account directory migration](supabase/migrations/20261218020000_account_directory.sql)
+4. [Member bill migration](supabase/migrations/20261218030000_group_member_bills.sql)
+5. [Bill creator migration](supabase/migrations/20261218040000_bill_creators.sql)
 
-This script:
+Apply the migrations before deploying the updated app. If you manage migrations through the Supabase CLI, run `supabase db push` from the project root with the intended project linked. Choose one method.
 
-- Creates `public.profiles`
-- Creates/updates `public.bill_groups`
-- Adds `user_id` to `bill_groups` if it does not already exist
-- Enables RLS
-- Removes the older public/anon policies from previous versions
-- Adds authenticated policies so users only access their own data
+The migration creates `public.profiles` for usernames and `public.bill_groups` for saved bill sets. Each save writes members, expenses, splits, settled payments, and settings together in `bill_groups.data`. The app calculates balances and suggested repayments when it loads the bill set.
+
+Profiles remain private. Signed-in users can list other registered SplitMate usernames. The app resolves the selected username to an account ID when adding a member. Existing groups start private.
 
 Existing rows created before the auth version may have `user_id = null`. They will not be visible to any user after RLS is enabled unless you assign them to a real Supabase Auth user ID.
 

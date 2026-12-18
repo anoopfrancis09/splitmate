@@ -1,4 +1,5 @@
 export type Member = {
+  accountId?: string;
   id: string;
   name: string;
 };
@@ -8,6 +9,7 @@ export type CurrencyCode = 'AUD' | 'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'NZD'
 export type SplitMode = 'equal' | 'shares' | 'percentages';
 
 export type Expense = {
+  createdBy?: string;
   id: string;
   description: string;
   amount: number;

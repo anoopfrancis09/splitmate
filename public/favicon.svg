@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>SplitMate</title>
+  <rect width="64" height="64" rx="15" fill="#0f4f40"/>
+  <path d="M32 7v10m0 30v10" stroke="#ffbf58" stroke-width="8"/>
+  <path d="M44 21C39 14 20 14 20 23c0 11 25 5 25 17 0 10-20 11-26 3"
+        fill="none" stroke="#fffaf0" stroke-width="8" stroke-linecap="round"/>
+</svg>

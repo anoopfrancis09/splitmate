@@ -1,8 +1,6 @@
--- SplitMate Supabase Auth setup
--- Run this whole script in Supabase SQL Editor.
--- It keeps each user's bill sets private by using auth.uid() + Row Level Security.
-
-create extension if not exists pgcrypto;
+-- SplitMate uses Supabase Auth and saves each bill set in one atomic row write.
+-- data contains members, expenses (including splits), settledPayments,
+-- currency and simplifyDebts. Balances are calculated by the client.
 
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
@@ -12,7 +10,7 @@ create table if not exists public.profiles (
 
 create table if not exists public.bill_groups (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid references auth.users(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
   name text not null default 'Untitled bill set',
   currency text not null default 'AUD',
   data jsonb not null default '{}'::jsonb,
@@ -27,9 +25,14 @@ add column if not exists user_id uuid references auth.users(id) on delete cascad
 alter table public.bill_groups
 alter column id set default gen_random_uuid();
 
+create index if not exists bill_groups_user_updated_idx
+  on public.bill_groups (user_id, updated_at desc);
+
 alter table public.profiles enable row level security;
 alter table public.bill_groups enable row level security;
 
+-- Supabase projects can have different default table privileges.
+revoke all on public.profiles, public.bill_groups from public, anon, authenticated;
 grant usage on schema public to authenticated;
 grant select, insert, update on public.profiles to authenticated;
 grant select, insert, update, delete on public.bill_groups to authenticated;
@@ -56,45 +59,45 @@ create policy "Users can view their own profile"
 on public.profiles
 for select
 to authenticated
-using (auth.uid() = id);
+using ((select auth.uid()) = id);
 
 create policy "Users can create their own profile"
 on public.profiles
 for insert
 to authenticated
-with check (auth.uid() = id);
+with check ((select auth.uid()) = id);
 
 create policy "Users can update their own profile"
 on public.profiles
 for update
 to authenticated
-using (auth.uid() = id)
-with check (auth.uid() = id);
+using ((select auth.uid()) = id)
+with check ((select auth.uid()) = id);
 
 create policy "Users can view their own bill groups"
 on public.bill_groups
 for select
 to authenticated
-using (auth.uid() = user_id);
+using ((select auth.uid()) = user_id);
 
 create policy "Users can create their own bill groups"
 on public.bill_groups
 for insert
 to authenticated
-with check (auth.uid() = user_id);
+with check ((select auth.uid()) = user_id);
 
 create policy "Users can update their own bill groups"
 on public.bill_groups
 for update
 to authenticated
-using (auth.uid() = user_id)
-with check (auth.uid() = user_id);
+using ((select auth.uid()) = user_id)
+with check ((select auth.uid()) = user_id);
 
 create policy "Users can delete their own bill groups"
 on public.bill_groups
 for delete
 to authenticated
-using (auth.uid() = user_id);
+using ((select auth.uid()) = user_id);
 
 -- Existing rows created before this auth version may have user_id = null.
 -- They will not be visible to any user until you assign them to a real auth.users.id.

@@ -1,37 +1,34 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { GroupsHome } from './GroupsHome';
+import { GroupDialog, type GroupMode } from './GroupDialog';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   ArrowRight,
   BadgeDollarSign,
   CheckCircle2,
-  Cloud,
-  CloudOff,
-  FolderOpen,
-  Home,
+  ArrowLeft,
   Loader2,
   LogIn,
   Save,
   LogOut,
   LockKeyhole,
-  Plus,
+  Pencil,
   ReceiptText,
   RefreshCcw,
-  ShieldCheck,
   Trash2,
   UsersRound,
   WalletCards,
 } from 'lucide-react';
 import type { AppState, Expense, Member, Settlement, SplitMode } from './types';
 import {
+  writeGroupBill,
   createBillGroupInCloud,
   deleteBillGroupFromCloud,
-  listBillGroupsFromCloud,
   loadBillGroupFromCloud,
   saveBillGroupToCloud,
-  type BillGroupSummary,
+  type CloudLoadResult,
 } from './cloudStore';
 import { currencyOptions, formatMoney } from './money';
-import { defaultState } from './stateUtils';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
 import { loginWithUsername, logoutCurrentUser, normalizeUsername, registerWithUsername, type AuthMode } from './auth';
 import {
@@ -60,15 +57,6 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong.';
 }
 
-function formatSyncTime(value: string | null): string {
-  if (!value) return 'Not synced yet';
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(value));
-}
-
 function toInputNumber(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
 }
@@ -95,92 +83,32 @@ function getDefaultSplitValues(memberIds: string[], mode: SplitMode): Record<str
   return {};
 }
 
-function createSampleState(currency = 'AUD'): AppState {
-  const sampleMembers: Member[] = [
-    { id: crypto.randomUUID(), name: 'Anoop' },
-    { id: crypto.randomUUID(), name: 'Rachel' },
-    { id: crypto.randomUUID(), name: 'Sam' },
-  ];
-
-  return {
-    members: sampleMembers,
-    settledPayments: [],
-    expenses: [
-      {
-        id: crypto.randomUUID(),
-        description: 'Dinner',
-        amount: 96,
-        paidBy: sampleMembers[0].id,
-        splitBetween: sampleMembers.map((member) => member.id),
-        splitMode: 'equal',
-        date: new Date().toISOString().slice(0, 10),
-      },
-      {
-        id: crypto.randomUUID(),
-        description: 'Groceries',
-        amount: 90,
-        paidBy: sampleMembers[1].id,
-        splitBetween: [sampleMembers[0].id, sampleMembers[1].id],
-        splitMode: 'shares',
-        splitValues: {
-          [sampleMembers[0].id]: 2,
-          [sampleMembers[1].id]: 1,
-        },
-        date: new Date().toISOString().slice(0, 10),
-      },
-      {
-        id: crypto.randomUUID(),
-        description: 'Weekend stay',
-        amount: 300,
-        paidBy: sampleMembers[2].id,
-        splitBetween: sampleMembers.map((member) => member.id),
-        splitMode: 'percentages',
-        splitValues: {
-          [sampleMembers[0].id]: 50,
-          [sampleMembers[1].id]: 25,
-          [sampleMembers[2].id]: 25,
-        },
-        date: new Date().toISOString().slice(0, 10),
-      },
-    ],
-    currency,
-    simplifyDebts: true,
-  };
+function groupFromLocation() {
+  return window.location.hash.match(/^#\/groups\/([^/]+)$/)?.[1] ?? null;
 }
 
 function App() {
-  const [state, setState] = useState<AppState>(defaultState);
-  const [memberName, setMemberName] = useState('');
-  const [expenseDescription, setExpenseDescription] = useState('');
-  const [expenseAmount, setExpenseAmount] = useState('');
-  const [paidBy, setPaidBy] = useState(state.members[0]?.id ?? '');
-  const [splitBetween, setSplitBetween] = useState<string[]>(state.members.map((member) => member.id));
-  const [splitMode, setSplitMode] = useState<SplitMode>('equal');
-  const [splitValues, setSplitValues] = useState<Record<string, string>>({});
-  const [expenseDate, setExpenseDate] = useState(new Date().toISOString().slice(0, 10));
-  const [error, setError] = useState('');
-  const [cloudStatus, setCloudStatus] = useState<CloudStatus>('idle');
-  const [cloudMessage, setCloudMessage] = useState(
-    isSupabaseConfigured
-      ? 'Cloud storage is ready. Select a saved bill set or create a new one.'
-      : 'Cloud sync is not configured yet. Add Supabase environment variables to use this app.',
-  );
-  const [cloudUpdatedAt, setCloudUpdatedAt] = useState<string | null>(null);
-  const [cloudGroups, setCloudGroups] = useState<BillGroupSummary[]>([]);
-  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
-  const [activeGroupName, setActiveGroupName] = useState('No bill set selected');
-  const [newGroupName, setNewGroupName] = useState('');
+  const [groupId, setGroupId] = useState(groupFromLocation);
+  const [logoutError, setLogoutError] = useState('');
+  useEffect(() => {
+    const navigate = () => {
+      setGroupId(groupFromLocation());
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener('hashchange', navigate);
+    return () => window.removeEventListener('hashchange', navigate);
+  }, []);
+
+  useEffect(() => {
+    document.title = groupId ? 'Group · SplitMate' : 'SplitMate';
+  }, [groupId]);
+
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [authUsername, setAuthUsername] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authError, setAuthError] = useState('');
-
-  const canEdit = Boolean(user);
-  const isCloudBusy = cloudStatus === 'loading' || cloudStatus === 'saving';
-  const shouldSimplifyDebts = state.simplifyDebts;
-
 
   useEffect(() => {
     let mounted = true;
@@ -206,22 +134,10 @@ function App() {
       };
     }
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       setUser(session?.user ?? null);
       setAuthLoading(false);
-      if (!session?.user) {
-        applyLoadedState(defaultState);
-        setCloudGroups([]);
-        setActiveGroupId(null);
-        setActiveGroupName('No bill set selected');
-        setCloudUpdatedAt(null);
-        setCloudStatus('idle');
-        setCloudMessage(
-          isSupabaseConfigured
-            ? 'Login to load your saved bill sets from Supabase.'
-            : 'Cloud sync is not configured yet. Add Supabase environment variables to use this app.',
-        );
-      }
+      if (!session?.user && event === 'SIGNED_OUT') window.location.hash = '/';
     });
 
     return () => {
@@ -229,175 +145,6 @@ function App() {
       listener.subscription.unsubscribe();
     };
   }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadInitialCloudGroups() {
-      if (!isSupabaseConfigured || !user) return;
-
-      applyLoadedState(defaultState);
-      setActiveGroupId(null);
-      setActiveGroupName('No bill set selected');
-      setCloudUpdatedAt(null);
-
-      try {
-        setCloudStatus('loading');
-        setCloudMessage('Loading saved bill sets from Supabase...');
-        const groups = await listBillGroupsFromCloud();
-
-        if (cancelled) return;
-
-        setCloudGroups(groups);
-
-        if (!groups.length) {
-          applyLoadedState(defaultState);
-          setActiveGroupId(null);
-          setActiveGroupName('No bill set selected');
-          setCloudUpdatedAt(null);
-          setCloudStatus('idle');
-          setCloudMessage('No saved bill sets exist yet. Create one to save your data to Supabase.');
-          return;
-        }
-
-        const firstGroup = groups[0];
-        const cloudData = await loadBillGroupFromCloud(firstGroup.id);
-
-        if (cancelled) return;
-
-        if (cloudData) {
-          setState(cloudData.state);
-          setPaidBy(cloudData.state.members[0]?.id ?? '');
-          setSplitBetween(cloudData.state.members.map((member) => member.id));
-          setSplitMode('equal');
-          setSplitValues({});
-          setActiveGroupId(cloudData.id);
-          setActiveGroupName(cloudData.name);
-          setCloudUpdatedAt(cloudData.updatedAt);
-          setCloudStatus('success');
-          setCloudMessage(`Loaded “${cloudData.name}” from Supabase.`);
-        }
-      } catch (loadError) {
-        if (cancelled) return;
-        setCloudStatus('error');
-        setCloudMessage(getErrorMessage(loadError));
-      }
-    }
-
-    loadInitialCloudGroups();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id]);
-
-  useEffect(() => {
-    if (!state.members.some((member) => member.id === paidBy)) {
-      setPaidBy(state.members[0]?.id ?? '');
-    }
-
-    setSplitBetween((current) => {
-      const validIds = current.filter((id) => state.members.some((member) => member.id === id));
-      return validIds.length ? validIds : state.members.map((member) => member.id);
-    });
-  }, [paidBy, state.members]);
-
-  const balances = useMemo(
-    () => calculateBalances(state.members, state.expenses, state.settledPayments),
-    [state.members, state.expenses, state.settledPayments],
-  );
-
-  const settlements = useMemo(() => {
-    return shouldSimplifyDebts
-      ? calculateSimplifiedSettlements(balances)
-      : calculatePairwiseSettlements(state.expenses, state.settledPayments);
-  }, [balances, state.expenses, state.settledPayments, shouldSimplifyDebts]);
-
-  const totalSpent = useMemo(
-    () => state.expenses.reduce((total, expense) => total + expense.amount, 0),
-    [state.expenses],
-  );
-
-  const memberLookup = useMemo(() => new Map(state.members.map((member) => [member.id, member.name])), [state.members]);
-
-  const selectedSplitValues = useMemo(() => {
-    return splitBetween.map((memberId) => ({
-      memberId,
-      name: getMemberName(state.members, memberId),
-      value: splitValues[memberId] ?? '',
-    }));
-  }, [splitBetween, splitValues, state.members]);
-
-  const customSplitTotal = useMemo(() => {
-    return selectedSplitValues.reduce((total, item) => total + (Number(item.value) || 0), 0);
-  }, [selectedSplitValues]);
-
-  const splitPreview = useMemo(() => {
-    const amount = Number(expenseAmount);
-    if (!Number.isFinite(amount) || amount <= 0 || !splitBetween.length) return [];
-
-    const previewExpense: Expense = {
-      id: 'preview',
-      description: expenseDescription || 'Preview',
-      amount,
-      paidBy,
-      splitBetween,
-      splitMode,
-      splitValues:
-        splitMode === 'equal'
-          ? undefined
-          : Object.fromEntries(splitBetween.map((memberId) => [memberId, Number(splitValues[memberId] ?? 0)])),
-      date: expenseDate,
-    };
-
-    const owedAmounts = getExpenseOwedAmounts(previewExpense);
-
-    return splitBetween.map((memberId) => ({
-      memberId,
-      amount: owedAmounts[memberId] ?? 0,
-    }));
-  }, [expenseAmount, expenseDescription, expenseDate, paidBy, splitBetween, splitMode, splitValues]);
-
-  const applyLoadedState = (
-    nextState: AppState,
-    cloudGroup?: { id: string; name: string; updatedAt: string | null },
-  ) => {
-    setState(nextState);
-    setPaidBy(nextState.members[0]?.id ?? '');
-    setSplitBetween(nextState.members.map((member) => member.id));
-    setSplitMode('equal');
-    setSplitValues({});
-    setMemberName('');
-    setExpenseDescription('');
-    setExpenseAmount('');
-    setExpenseDate(new Date().toISOString().slice(0, 10));
-
-    if (cloudGroup) {
-      setActiveGroupId(cloudGroup.id);
-      setActiveGroupName(cloudGroup.name);
-      setCloudUpdatedAt(cloudGroup.updatedAt);
-    }
-
-    setError('');
-  };
-
-  const refreshCloudGroupList = async () => {
-    if (!isSupabaseConfigured) {
-      setCloudStatus('error');
-      setCloudMessage('Add your Supabase environment variables before loading cloud bill sets.');
-      return [] as BillGroupSummary[];
-    }
-
-    const groups = await listBillGroupsFromCloud();
-    setCloudGroups(groups);
-    return groups;
-  };
-
-  const requireAdmin = (message = 'Please login before making changes in this app.') => {
-    if (user) return true;
-    setError(message);
-    return false;
-  };
 
   const handleAuthSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -412,7 +159,7 @@ function App() {
       }
       setAuthUsername('');
       setAuthPassword('');
-      setError('');
+      setLogoutError('');
     } catch (authSubmitError) {
       setAuthError(getErrorMessage(authSubmitError));
     } finally {
@@ -426,454 +173,10 @@ function App() {
       setAuthUsername('');
       setAuthPassword('');
       setAuthError('');
-      setError('');
+      setLogoutError('');
     } catch (logoutError) {
-      setError(getErrorMessage(logoutError));
+      setLogoutError(getErrorMessage(logoutError));
     }
-  };
-
-  const refreshGroupsFromCloud = async () => {
-    try {
-      setCloudStatus('loading');
-      setCloudMessage('Refreshing saved bill sets from Supabase...');
-      const groups = await refreshCloudGroupList();
-      setCloudStatus('success');
-      setCloudMessage(groups.length ? 'Bill set list refreshed.' : 'No saved bill sets found yet.');
-    } catch (loadError) {
-      setCloudStatus('error');
-      setCloudMessage(getErrorMessage(loadError));
-    }
-  };
-
-  const loadCloudGroup = async (groupId: string) => {
-    if (!isSupabaseConfigured) {
-      setCloudStatus('error');
-      setCloudMessage('Add your Supabase environment variables before loading from cloud.');
-      return;
-    }
-
-    try {
-      setCloudStatus('loading');
-      const groupName = cloudGroups.find((group) => group.id === groupId)?.name ?? 'selected bill set';
-      setCloudMessage(`Loading “${groupName}” from Supabase...`);
-      const cloudData = await loadBillGroupFromCloud(groupId);
-
-      if (!cloudData) {
-        setCloudStatus('idle');
-        setCloudMessage('That bill set was not found. Refresh the list and try again.');
-        return;
-      }
-
-      applyLoadedState(cloudData.state, {
-        id: cloudData.id,
-        name: cloudData.name,
-        updatedAt: cloudData.updatedAt,
-      });
-      setCloudStatus('success');
-      setCloudMessage(`Loaded “${cloudData.name}” from Supabase.`);
-    } catch (loadError) {
-      setCloudStatus('error');
-      setCloudMessage(getErrorMessage(loadError));
-    }
-  };
-
-  const createNewCloudGroup = async () => {
-    if (!requireAdmin('Please login to create new bill sets.')) return;
-    if (!isSupabaseConfigured) {
-      setCloudStatus('error');
-      setCloudMessage('Add your Supabase environment variables before saving to cloud.');
-      return;
-    }
-
-    const trimmedName = newGroupName.trim();
-    if (!trimmedName) {
-      setError('Add a name for the new bill set before saving it.');
-      return;
-    }
-
-    try {
-      setCloudStatus('saving');
-      setCloudMessage(`Creating “${trimmedName}” in Supabase...`);
-      if (!user) {
-        setError('Please login before creating a bill set.');
-        return;
-      }
-      const createdGroup = await createBillGroupInCloud(trimmedName, state, user.id);
-      applyLoadedState(createdGroup.state, {
-        id: createdGroup.id,
-        name: createdGroup.name,
-        updatedAt: createdGroup.updatedAt,
-      });
-      setNewGroupName('');
-      const groups = await refreshCloudGroupList();
-      setCloudStatus('success');
-      setCloudMessage(`Created “${createdGroup.name}”. You now have ${groups.length} saved bill set${groups.length === 1 ? '' : 's'}.`);
-    } catch (saveError) {
-      setCloudStatus('error');
-      setCloudMessage(getErrorMessage(saveError));
-    }
-  };
-
-  const saveToCloud = async () => {
-    if (!requireAdmin('Please login to save changes to Supabase.')) return;
-    if (!isSupabaseConfigured) {
-      setCloudStatus('error');
-      setCloudMessage('Add your Supabase environment variables before saving to cloud.');
-      return;
-    }
-
-    if (!activeGroupId) {
-      setError('Create a new bill set or select an existing one before saving changes.');
-      return;
-    }
-
-    try {
-      setCloudStatus('saving');
-      setCloudMessage(`Saving “${activeGroupName}” to Supabase...`);
-      const updatedAt = await saveBillGroupToCloud(activeGroupId, activeGroupName, state);
-      setCloudUpdatedAt(updatedAt);
-      await refreshCloudGroupList();
-      setCloudStatus('success');
-      setCloudMessage(`Saved “${activeGroupName}” to Supabase.`);
-    } catch (saveError) {
-      setCloudStatus('error');
-      setCloudMessage(getErrorMessage(saveError));
-    }
-  };
-
-  const deleteActiveCloudGroup = async () => {
-    if (!requireAdmin('Please login to delete saved bill sets.')) return;
-    if (!activeGroupId) {
-      setError('Select a saved bill set before deleting it.');
-      return;
-    }
-
-    const confirmed = window.confirm(`Delete “${activeGroupName}” from Supabase? This cannot be undone.`);
-    if (!confirmed) return;
-
-    try {
-      setCloudStatus('saving');
-      setCloudMessage(`Deleting “${activeGroupName}” from Supabase...`);
-      await deleteBillGroupFromCloud(activeGroupId);
-      const groups = await refreshCloudGroupList();
-
-      if (groups.length) {
-        const nextGroup = groups[0];
-        await loadCloudGroup(nextGroup.id);
-      } else {
-        applyLoadedState(defaultState);
-        setActiveGroupId(null);
-        setActiveGroupName('No bill set selected');
-        setCloudUpdatedAt(null);
-        setCloudStatus('success');
-        setCloudMessage('Deleted the bill set. No saved bill sets remain in Supabase.');
-      }
-    } catch (deleteError) {
-      setCloudStatus('error');
-      setCloudMessage(getErrorMessage(deleteError));
-    }
-  };
-
-  const addMember = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!requireAdmin('Please login to add group members.')) return;
-    const trimmedName = memberName.trim();
-
-    if (!trimmedName) return;
-    if (state.members.some((member) => member.name.toLowerCase() === trimmedName.toLowerCase())) {
-      setError('That member is already in the group.');
-      return;
-    }
-
-    const newMember = { id: crypto.randomUUID(), name: trimmedName };
-    setState((current) => ({ ...current, members: [...current.members, newMember] }));
-    setSplitBetween((current) => [...current, newMember.id]);
-    setSplitValues((current) => {
-      if (splitMode === 'percentages') return getEqualPercentages([...splitBetween, newMember.id]);
-      if (splitMode === 'shares') return { ...current, [newMember.id]: '1' };
-      return current;
-    });
-    setMemberName('');
-    setError('');
-  };
-
-  const removeMember = (memberId: string) => {
-    if (!requireAdmin('Please login to remove group members.')) return;
-    const hasExpenses = state.expenses.some(
-      (expense) => expense.paidBy === memberId || expense.splitBetween.includes(memberId),
-    );
-    const hasSettledPayments = state.settledPayments.some(
-      (payment) => payment.from === memberId || payment.to === memberId,
-    );
-
-    if (hasExpenses || hasSettledPayments) {
-      setError('This member is attached to existing expenses or settled payments. Delete those records before removing the member.');
-      return;
-    }
-
-    setState((current) => ({ ...current, members: current.members.filter((member) => member.id !== memberId) }));
-    setSplitBetween((current) => current.filter((id) => id !== memberId));
-    setSplitValues((current) => {
-      const next = { ...current };
-      delete next[memberId];
-      return next;
-    });
-    setError('');
-  };
-
-  const addExpense = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!requireAdmin('Please login to add expenses.')) return;
-
-    const amount = Number(expenseAmount);
-    const trimmedDescription = expenseDescription.trim();
-
-    if (state.members.length < 2) {
-      setError('Add at least two members before adding expenses.');
-      return;
-    }
-
-    if (!trimmedDescription) {
-      setError('Add a short description for this expense.');
-      return;
-    }
-
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setError('Enter a valid amount greater than zero.');
-      return;
-    }
-
-    if (!paidBy) {
-      setError('Choose who paid this bill.');
-      return;
-    }
-
-    if (!splitBetween.length) {
-      setError('Select at least one member to split this bill with.');
-      return;
-    }
-
-    if (splitMode === 'shares') {
-      const hasInvalidShare = splitBetween.some((memberId) => !Number.isFinite(Number(splitValues[memberId])) || Number(splitValues[memberId]) <= 0);
-      if (hasInvalidShare) {
-        setError('Add a positive share value for every selected member.');
-        return;
-      }
-    }
-
-    if (splitMode === 'percentages') {
-      const hasInvalidPercentage = splitBetween.some(
-        (memberId) => !Number.isFinite(Number(splitValues[memberId])) || Number(splitValues[memberId]) <= 0,
-      );
-
-      if (hasInvalidPercentage) {
-        setError('Add a positive percentage for every selected member.');
-        return;
-      }
-
-      if (Math.abs(customSplitTotal - 100) > 0.01) {
-        setError(`Percentage split must add up to 100%. Current total is ${toInputNumber(customSplitTotal)}%.`);
-        return;
-      }
-    }
-
-    const newExpense: Expense = {
-      id: crypto.randomUUID(),
-      description: trimmedDescription,
-      amount,
-      paidBy,
-      splitBetween,
-      splitMode,
-      splitValues:
-        splitMode === 'equal'
-          ? undefined
-          : Object.fromEntries(splitBetween.map((memberId) => [memberId, Number(splitValues[memberId])])),
-      date: expenseDate,
-    };
-
-    setState((current) => ({ ...current, expenses: [newExpense, ...current.expenses] }));
-    setExpenseDescription('');
-    setExpenseAmount('');
-    setSplitBetween(state.members.map((member) => member.id));
-    setSplitMode('equal');
-    setSplitValues({});
-    setExpenseDate(new Date().toISOString().slice(0, 10));
-    setError('');
-  };
-
-  const deleteExpense = (expenseId: string) => {
-    if (!requireAdmin('Please login to delete expenses.')) return;
-    setState((current) => ({ ...current, expenses: current.expenses.filter((expense) => expense.id !== expenseId) }));
-  };
-
-  const handleSplitModeChange = (mode: SplitMode) => {
-    if (!requireAdmin('Please login to change expense split details.')) return;
-    setSplitMode(mode);
-    setSplitValues((current) => {
-      if (mode === 'equal') return {};
-      if (mode === 'percentages') return getEqualPercentages(splitBetween);
-      return Object.fromEntries(splitBetween.map((memberId) => [memberId, current[memberId] || '1']));
-    });
-  };
-
-  const selectAllSplitMembers = () => {
-    if (!requireAdmin('Please login to change expense split details.')) return;
-    const allMemberIds = state.members.map((member) => member.id);
-    setSplitBetween(allMemberIds);
-    setSplitValues(getDefaultSplitValues(allMemberIds, splitMode));
-  };
-
-  const toggleSplitMember = (memberId: string) => {
-    if (!requireAdmin('Please login to change expense split details.')) return;
-    setSplitBetween((current) => {
-      const next = current.includes(memberId) ? current.filter((id) => id !== memberId) : [...current, memberId];
-
-      setSplitValues((values) => {
-        if (splitMode === 'equal') return {};
-        if (splitMode === 'percentages') return getEqualPercentages(next);
-
-        const nextValues = { ...values };
-        if (next.includes(memberId)) {
-          nextValues[memberId] = nextValues[memberId] || '1';
-        } else {
-          delete nextValues[memberId];
-        }
-        return nextValues;
-      });
-
-      return next;
-    });
-  };
-
-  const updateSplitValue = (memberId: string, value: string) => {
-    if (!requireAdmin('Please login to change expense split details.')) return;
-    setSplitValues((current) => ({ ...current, [memberId]: value }));
-  };
-
-  const resetCustomSplit = () => {
-    if (!requireAdmin('Please login to change expense split details.')) return;
-    setSplitValues(getDefaultSplitValues(splitBetween, splitMode));
-  };
-
-  const resetDemo = () => {
-    if (!requireAdmin('Please login to load sample data.')) return;
-    const sampleState = createSampleState(state.currency);
-
-    setState(sampleState);
-    setPaidBy(sampleState.members[0].id);
-    setSplitBetween(sampleState.members.map((member) => member.id));
-    setSplitMode('equal');
-    setSplitValues({});
-    setError('');
-  };
-
-  const clearAll = () => {
-    if (!requireAdmin('Please login to clear all data.')) return;
-    const emptyState: AppState = { members: [], expenses: [], settledPayments: [], currency: state.currency, simplifyDebts: true };
-    setState(emptyState);
-    setMemberName('');
-    setExpenseDescription('');
-    setExpenseAmount('');
-    setPaidBy('');
-    setSplitBetween([]);
-    setSplitMode('equal');
-    setSplitValues({});
-    setError('');
-  };
-
-  const markSettlementAsSettled = async (settlement: Settlement) => {
-    if (!requireAdmin('Please login to mark settlements as paid.')) return;
-
-    if (!activeGroupId) {
-      setError('Select or create a saved bill set before marking a settlement as paid, so the change can be saved to Supabase.');
-      return;
-    }
-
-    if (!isSupabaseConfigured) {
-      setCloudStatus('error');
-      setCloudMessage('Add your Supabase environment variables before saving settled payments.');
-      return;
-    }
-
-    const settledPayment = {
-      id: crypto.randomUUID(),
-      from: settlement.from,
-      to: settlement.to,
-      amount: settlement.amount,
-      date: new Date().toISOString().slice(0, 10),
-      settledAt: new Date().toISOString(),
-    };
-
-    const nextState: AppState = {
-      ...state,
-      settledPayments: [settledPayment, ...state.settledPayments],
-    };
-
-    try {
-      setState(nextState);
-      setCloudStatus('saving');
-      setCloudMessage(`Marking payment as settled and saving “${activeGroupName}” to Supabase...`);
-      const updatedAt = await saveBillGroupToCloud(activeGroupId, activeGroupName, nextState);
-      setCloudUpdatedAt(updatedAt);
-      await refreshCloudGroupList();
-      setCloudStatus('success');
-      setCloudMessage(`Marked ${getMemberName(state.members, settlement.from)} → ${getMemberName(state.members, settlement.to)} as settled and saved to Supabase.`);
-      setError('');
-    } catch (saveError) {
-      setState(state);
-      setCloudStatus('error');
-      setCloudMessage(getErrorMessage(saveError));
-      setError('Could not save the settled payment. The local change was rolled back.');
-    }
-  };
-
-  const deleteSettledPayment = async (paymentId: string) => {
-    if (!requireAdmin('Please login to delete settled payment records.')) return;
-
-    const nextState: AppState = {
-      ...state,
-      settledPayments: state.settledPayments.filter((payment) => payment.id !== paymentId),
-    };
-
-    if (!activeGroupId || !isSupabaseConfigured) {
-      setState(nextState);
-      setError('Settled payment removed locally. Select a cloud bill set and save to persist the change.');
-      return;
-    }
-
-    try {
-      setState(nextState);
-      setCloudStatus('saving');
-      setCloudMessage(`Updating settled payment history for “${activeGroupName}”...`);
-      const updatedAt = await saveBillGroupToCloud(activeGroupId, activeGroupName, nextState);
-      setCloudUpdatedAt(updatedAt);
-      await refreshCloudGroupList();
-      setCloudStatus('success');
-      setCloudMessage('Removed the settled payment record and saved the update to Supabase.');
-      setError('');
-    } catch (saveError) {
-      setState(state);
-      setCloudStatus('error');
-      setCloudMessage(getErrorMessage(saveError));
-      setError('Could not remove the settled payment record. The local change was rolled back.');
-    }
-  };
-
-  const getExpenseSplitLabel = (expense: Expense) => {
-    const mode = expense.splitMode ?? 'equal';
-    const memberNames = expense.splitBetween.map((id) => getMemberName(state.members, id));
-
-    if (mode === 'equal') return `Equal split between ${memberNames.join(', ')}`;
-
-    const splitDetails = expense.splitBetween
-      .map((memberId) => {
-        const value = expense.splitValues?.[memberId] ?? 0;
-        const suffix = mode === 'percentages' ? '%' : value === 1 ? ' share' : ' shares';
-        return `${getMemberName(state.members, memberId)} ${value}${suffix}`;
-      })
-      .join(', ');
-
-    return `${splitModeLabels[mode]}: ${splitDetails}`;
   };
 
   if (authLoading && !user) {
@@ -967,38 +270,547 @@ function App() {
           </button>
 
           {/* <p className="auth-note">
-            This uses Supabase Auth sessions. Your rows are protected by Row Level Security, so logged-in users only load their own bill sets.
+            This uses Supabase Auth sessions. Your rows are protected by Row Level Security, so you can see your own bill sets and those shared with you.
           </p> */}
         </section>
       </main>
     );
   }
 
+  const username = getUsernameFromUser(user);
   return (
-    <main className="app-shell">
+    <main className={groupId ? 'app-shell' : 'app-shell home-shell'}>
       <nav className="topbar">
-        <button className="home-button" aria-label="Go home" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
-          <Home size={19} />
-        </button>
-        <div className="brand">
-          <div className="brand-mark">
-            <WalletCards size={24} />
-          </div>
-          <div>
-            <span className="brand-name">SplitMate</span>
-            <span className="brand-subtitle">Group bill splitter</span>
-          </div>
-        </div>
+        <a className="brand" href="#/" aria-label="SplitMate home">
+          <img src="/favicon.svg" alt="" width="38" height="38" />
+          <span className="brand-name">SplitMate</span>
+        </a>
         <div className="topbar-actions">
-          <div className={`role-badge admin`}>
-            {/* <ShieldCheck size={16} /> */}
-            {getUsernameFromUser(user).slice(0, 2).toUpperCase()}
-          </div>
+          <span className="account-name">@{username}</span>
+          <button className="ghost-button logout-button" aria-label="Logout" onClick={logout}>
+            <LogOut size={17} /> <span>Logout</span>
+          </button>
+        </div>
+      </nav>
+      {logoutError && <p className="error-banner" role="alert">{logoutError}</p>}
+      {groupId ? (
+        <GroupRoute key={user.id + groupId} groupId={groupId} user={user} />
+      ) : (
+        <GroupsHome key={user.id} userId={user.id} username={username} />
+      )}
+    </main>
+  );
+}
+
+function GroupRoute({ groupId, user }: { groupId: string; user: User }) {
+  const [group, setGroup] = useState<CloudLoadResult | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    loadBillGroupFromCloud(groupId).then(result => {
+      if (cancelled) return;
+      if (result) {
+        document.title = result.name + ' · SplitMate';
+        setGroup(result);
+      } else {
+        setError('This group is unavailable or you no longer have access.');
+      }
+    }).catch(err => {
+      if (!cancelled) setError(getErrorMessage(err));
+    });
+    return () => { cancelled = true; };
+  }, [groupId]);
+
+  return <>
+    <a href="#/" className="groups-back"><ArrowLeft size={17} /> All groups</a>
+    {error ? <p className="error-banner" role="alert">{error}</p> :
+      group ? <GroupPage initial={group} user={user} /> : <p role="status">Loading group…</p>}
+  </>;
+}
+
+function GroupPage({ initial, user }: { initial: CloudLoadResult; user: User }) {
+  const [state, setState] = useState(initial.state);
+  const [groupMode, setGroupMode] = useState<GroupMode | null>(null);
+  const descriptionInput = useRef<HTMLInputElement>(null);
+  const [editing, setEditing] = useState<{
+    original: Expense;
+    draft: { description: string; amount: string; date: string; payer: string;
+      between: string[]; mode: SplitMode; values: Record<string, string> };
+  } | null>(null);
+  const [expenseDescription, setExpenseDescription] = useState('');
+  const [expenseAmount, setExpenseAmount] = useState('');
+  const [paidBy, setPaidBy] = useState(state.members[0]?.id ?? '');
+  const [splitBetween, setSplitBetween] = useState<string[]>(state.members.map((member) => member.id));
+  const [splitMode, setSplitMode] = useState<SplitMode>('equal');
+  const [splitValues, setSplitValues] = useState<Record<string, string>>({});
+  const [expenseDate, setExpenseDate] = useState(new Date().toISOString().slice(0, 10));
+  const [error, setError] = useState('');
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus>('idle');
+  const [cloudMessage, setCloudMessage] = useState('');
+  const [cloudUpdatedAt, setCloudUpdatedAt] = useState(initial.updatedAt);
+  const [activeGroupName, setActiveGroupName] = useState(initial.name);
+  const activeGroupId = initial.id;
+  const savedState = useRef(state);
+  const hasLocalChanges = savedState.current !== state;
+  const canEdit = initial.summary.ownerId === user.id;
+  const canAddBill = canEdit || initial.summary.shared;
+  const isCloudBusy = cloudStatus === 'loading' || cloudStatus === 'saving';
+  const shouldSimplifyDebts = state.simplifyDebts;
+
+
+  useEffect(() => {
+    if (!state.members.some((member) => member.id === paidBy)) {
+      setPaidBy(state.members[0]?.id ?? '');
+    }
+
+    setSplitBetween((current) => {
+      const validIds = current.filter((id) => state.members.some((member) => member.id === id));
+      return validIds.length ? validIds : state.members.map((member) => member.id);
+    });
+  }, [paidBy, state.members]);
+
+  const balances = useMemo(
+    () => calculateBalances(state.members, state.expenses, state.settledPayments),
+    [state.members, state.expenses, state.settledPayments],
+  );
+
+  const settlements = useMemo(() => {
+    return shouldSimplifyDebts
+      ? calculateSimplifiedSettlements(balances)
+      : calculatePairwiseSettlements(state.expenses, state.settledPayments);
+  }, [balances, state.expenses, state.settledPayments, shouldSimplifyDebts]);
+
+  const totalSpent = useMemo(
+    () => state.expenses.reduce((total, expense) => total + expense.amount, 0),
+    [state.expenses],
+  );
+
+  const memberLookup = useMemo(() => new Map(state.members.map((member) => [member.id, member.name])), [state.members]);
+
+  const selectedSplitValues = useMemo(() => {
+    return splitBetween.map((memberId) => ({
+      memberId,
+      name: getMemberName(state.members, memberId),
+      value: splitValues[memberId] ?? '',
+    }));
+  }, [splitBetween, splitValues, state.members]);
+
+  const customSplitTotal = useMemo(() => {
+    return selectedSplitValues.reduce((total, item) => total + (Number(item.value) || 0), 0);
+  }, [selectedSplitValues]);
+
+  const splitPreview = useMemo(() => {
+    const amount = Number(expenseAmount);
+    if (!Number.isFinite(amount) || amount <= 0 || !splitBetween.length) return [];
+
+    const previewExpense: Expense = {
+      id: 'preview',
+      description: expenseDescription || 'Preview',
+      amount,
+      paidBy,
+      splitBetween,
+      splitMode,
+      splitValues:
+        splitMode === 'equal'
+          ? undefined
+          : Object.fromEntries(splitBetween.map((memberId) => [memberId, Number(splitValues[memberId] ?? 0)])),
+      date: expenseDate,
+    };
+
+    const owedAmounts = getExpenseOwedAmounts(previewExpense);
+
+    return splitBetween.map((memberId) => ({
+      memberId,
+      amount: owedAmounts[memberId] ?? 0,
+    }));
+  }, [expenseAmount, expenseDescription, expenseDate, paidBy, splitBetween, splitMode, splitValues]);
+
+  const requireEditor = (message = 'Please login before making changes in this app.') => {
+    if (canEdit) return true;
+    setError(message);
+    return false;
+  };
+
+  // Preserve the current bill form while another member's entries arrive.
+  const refreshActiveState = (latest: CloudLoadResult) => {
+    savedState.current = latest.state;
+    setState(latest.state);
+    setActiveGroupName(latest.name);
+    setCloudUpdatedAt(latest.updatedAt);
+  };
+
+  const [refresh, setRefresh] = useState(false);
+  useEffect(() => {
+    if (hasLocalChanges || isCloudBusy || groupMode) return;
+    let cancelled = false;
+    const refreshGroup = async () => {
+      try {
+        const latest = await loadBillGroupFromCloud(activeGroupId);
+        if (cancelled) return;
+        if (!latest) {
+          window.location.replace('#/');
+          return;
+        }
+        if (latest.updatedAt !== cloudUpdatedAt) refreshActiveState(latest);
+        setCloudMessage('Group up to date.');
+        setCloudStatus('success');
+      } catch (err) {
+        if (!cancelled) {
+          setCloudStatus('error');
+          setCloudMessage(getErrorMessage(err));
+        }
+      }
+    };
+    if (refresh) void refreshGroup().finally(() => { if (!cancelled) setRefresh(false); });
+    window.addEventListener('focus', refreshGroup);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', refreshGroup);
+    };
+  }, [activeGroupId, hasLocalChanges, isCloudBusy, groupMode, cloudUpdatedAt, refresh]);
+
+  const saveGroupDialog = async (name: string, members: Member[]) => {
+    if (!user || !groupMode) throw new Error('Sign in to save this group.');
+    if (groupMode === 'manage') {
+      if (!canEdit) throw new Error('Only the owner can change members.');
+      const next = { ...state, members };
+      const updated = await saveBillGroupToCloud(activeGroupId, name, next, cloudUpdatedAt);
+      setCloudUpdatedAt(updated);
+      savedState.current = next;
+      setState(next);
+      const ids = members.map(member => member.id);
+      setSplitBetween(ids);
+      setSplitValues(getDefaultSplitValues(ids, splitMode));
+      setError('');
+      setGroupMode(null);
+      setCloudStatus('success');
+      setCloudMessage('Members saved.');
+    } else {
+      const created = await createBillGroupInCloud(name, { ...state, members }, user.id);
+      window.location.hash = '/groups/' + created.id;
+    }
+  };
+
+  // A bill belongs to the shared group row. Commit it before acknowledging
+  // the change or clearing the form, and keep the previous version on failure.
+  const saveSelectedGroup = async (next: AppState, success: string) => {
+    if (isCloudBusy || !canEdit) return false;
+    setCloudStatus('saving');
+    setCloudMessage(`Saving “${activeGroupName}”…`);
+    setError('');
+    try {
+      const updatedAt = await saveBillGroupToCloud(activeGroupId, activeGroupName, next, cloudUpdatedAt);
+      setCloudUpdatedAt(updatedAt);
+      savedState.current = next;
+      setState(next);
+      setCloudStatus('success');
+      setCloudMessage(success);
+      return true;
+    } catch (saveError) {
+      setCloudStatus('error');
+      setCloudMessage(`Could not save “${activeGroupName}”. ${getErrorMessage(saveError)}`);
+      return false;
+    }
+  };
+
+  const deleteActiveCloudGroup = async () => {
+    if (!requireEditor('Please login to delete saved bill sets.')) return;
+    const confirmed = window.confirm(`Delete “${activeGroupName}” from Supabase? This cannot be undone.`);
+    if (!confirmed) return;
+
+    try {
+      setCloudStatus('saving');
+      setCloudMessage(`Deleting “${activeGroupName}” from Supabase...`);
+      await deleteBillGroupFromCloud(activeGroupId);
+      window.location.replace('#/');
+    } catch (deleteError) {
+      setCloudStatus('error');
+      setCloudMessage(getErrorMessage(deleteError));
+    }
+  };
+
+  const startEdit = (expense: Expense) => {
+    if (!user || expense.createdBy !== user.id || editing || !canAddBill) return;
+    setEditing({
+      original: expense,
+      draft: { description: expenseDescription, amount: expenseAmount, date: expenseDate,
+        payer: paidBy, between: splitBetween, mode: splitMode, values: splitValues },
+    });
+    setExpenseDescription(expense.description);
+    setExpenseAmount(String(expense.amount));
+    setExpenseDate(expense.date);
+    setPaidBy(expense.paidBy);
+    setSplitBetween(expense.splitBetween);
+    setSplitMode(expense.splitMode ?? 'equal');
+    setSplitValues(Object.fromEntries(Object.entries(expense.splitValues ?? {}).map(([id, value]) => [id, String(value)])));
+    setError('');
+    descriptionInput.current?.focus();
+  };
+
+  const finishEdit = () => {
+    if (!editing) return;
+    const { draft } = editing;
+    setEditing(null);
+    setExpenseDescription(draft.description);
+    setExpenseAmount(draft.amount);
+    setExpenseDate(draft.date);
+    setPaidBy(draft.payer);
+    setSplitBetween(draft.between);
+    setSplitMode(draft.mode);
+    setSplitValues(draft.values);
+    setError('');
+  };
+
+  const submitExpense = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canAddBill || isCloudBusy) return;
+    if (editing && editing.original.createdBy !== user.id) return;
+
+    const amount = Number(expenseAmount);
+    const trimmedDescription = expenseDescription.trim();
+
+    if (!editing && state.members.length < 2) {
+      setError('Add at least two members before adding expenses.');
+      return;
+    }
+
+    if (!trimmedDescription) {
+      setError('Add a short description for this expense.');
+      return;
+    }
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setError('Enter a valid amount greater than zero.');
+      return;
+    }
+
+    if (!paidBy) {
+      setError('Choose who paid this bill.');
+      return;
+    }
+
+    if (!splitBetween.length) {
+      setError('Select at least one member to split this bill with.');
+      return;
+    }
+
+    if (splitMode === 'shares') {
+      const hasInvalidShare = splitBetween.some((memberId) => !Number.isFinite(Number(splitValues[memberId])) || Number(splitValues[memberId]) <= 0);
+      if (hasInvalidShare) {
+        setError('Add a positive share value for every selected member.');
+        return;
+      }
+    }
+
+    if (splitMode === 'percentages') {
+      const hasInvalidPercentage = splitBetween.some(
+        (memberId) => !Number.isFinite(Number(splitValues[memberId])) || Number(splitValues[memberId]) <= 0,
+      );
+
+      if (hasInvalidPercentage) {
+        setError('Add a positive percentage for every selected member.');
+        return;
+      }
+
+      if (Math.abs(customSplitTotal - 100) > 0.01) {
+        setError(`Percentage split must add up to 100%. Current total is ${toInputNumber(customSplitTotal)}%.`);
+        return;
+      }
+    }
+
+    const newExpense: Expense = {
+      id: editing?.original.id ?? crypto.randomUUID(),
+      description: trimmedDescription,
+      amount,
+      paidBy,
+      splitBetween,
+      splitMode,
+      splitValues:
+        splitMode === 'equal'
+          ? undefined
+          : Object.fromEntries(splitBetween.map((memberId) => [memberId, Number(splitValues[memberId])])),
+      date: expenseDate,
+    };
+
+    const success = `Saved “${trimmedDescription}” to “${activeGroupName}”.`;
+    let members = state.members;
+    if (editing && hasLocalChanges) {
+      setError('Click Save settings before updating this bill.');
+      return;
+    }
+    if (!hasLocalChanges || !canEdit) {
+      // The server checks the original bill while keeping unrelated changes.
+      setCloudStatus('saving');
+      setCloudMessage(`Saving “${trimmedDescription}”…`);
+      try {
+        const result = await writeGroupBill(activeGroupId, newExpense, state.currency, editing?.original ?? null);
+        members = result.state.members;
+        refreshActiveState({ ...result.summary, ...result });
+        setCloudStatus('success');
+        setCloudMessage(success);
+      } catch (err) {
+        setCloudStatus('error');
+        setCloudMessage(`Could not save the bill. ${getErrorMessage(err)}`);
+        return;
+      }
+    } else {
+      // Owner-only changes (e.g. currency) need a version-checked full save.
+      const added = { ...newExpense, createdBy: user.id };
+      if (!await saveSelectedGroup({ ...state, expenses: [added, ...state.expenses] }, success)) return;
+    }
+    if (editing) {
+      finishEdit();
+      return;
+    }
+    setExpenseDescription('');
+    setExpenseAmount('');
+    setSplitBetween(members.map(member => member.id));
+    setSplitMode('equal');
+    setSplitValues({});
+    setExpenseDate(new Date().toISOString().slice(0, 10));
+    setError('');
+  };
+
+  const deleteExpense = (expenseId: string) => {
+    if (!requireEditor('Please login to delete expenses.')) return;
+    const expenses = state.expenses.filter(expense => expense.id !== expenseId);
+    if (!window.confirm('Delete this bill from the saved group?')) return;
+    void saveSelectedGroup(
+      { ...state, expenses },
+      `Deleted the bill from “${activeGroupName}”.`,
+    );
+  };
+
+  const handleSplitModeChange = (mode: SplitMode) => {
+    if (!canAddBill) return;
+    setSplitMode(mode);
+    setSplitValues((current) => {
+      if (mode === 'equal') return {};
+      if (mode === 'percentages') return getEqualPercentages(splitBetween);
+      return Object.fromEntries(splitBetween.map((memberId) => [memberId, current[memberId] || '1']));
+    });
+  };
+
+  const selectAllSplitMembers = () => {
+    if (!canAddBill) return;
+    const allMemberIds = state.members.map((member) => member.id);
+    setSplitBetween(allMemberIds);
+    setSplitValues(getDefaultSplitValues(allMemberIds, splitMode));
+  };
+
+  const toggleSplitMember = (memberId: string) => {
+    if (!canAddBill) return;
+    setSplitBetween((current) => {
+      const next = current.includes(memberId) ? current.filter((id) => id !== memberId) : [...current, memberId];
+
+      setSplitValues((values) => {
+        if (splitMode === 'equal') return {};
+        if (splitMode === 'percentages') return getEqualPercentages(next);
+
+        const nextValues = { ...values };
+        if (next.includes(memberId)) {
+          nextValues[memberId] = nextValues[memberId] || '1';
+        } else {
+          delete nextValues[memberId];
+        }
+        return nextValues;
+      });
+
+      return next;
+    });
+  };
+
+  const updateSplitValue = (memberId: string, value: string) => {
+    if (!canAddBill) return;
+    setSplitValues((current) => ({ ...current, [memberId]: value }));
+  };
+
+  const resetCustomSplit = () => {
+    if (!canAddBill) return;
+    setSplitValues(getDefaultSplitValues(splitBetween, splitMode));
+  };
+
+  const markSettlementAsSettled = async (settlement: Settlement) => {
+    if (!requireEditor('Please login to mark settlements as paid.')) return;
+
+    const settledPayment = {
+      id: crypto.randomUUID(),
+      from: settlement.from,
+      to: settlement.to,
+      amount: settlement.amount,
+      date: new Date().toISOString().slice(0, 10),
+      settledAt: new Date().toISOString(),
+    };
+
+    const nextState: AppState = {
+      ...state,
+      settledPayments: [settledPayment, ...state.settledPayments],
+    };
+
+    await saveSelectedGroup(nextState, `Marked the payment as settled in “${activeGroupName}”.`);
+  };
+
+  const deleteSettledPayment = async (paymentId: string) => {
+    if (!requireEditor('Please login to delete settled payment records.')) return;
+
+    const nextState: AppState = {
+      ...state,
+      settledPayments: state.settledPayments.filter((payment) => payment.id !== paymentId),
+    };
+
+    await saveSelectedGroup(nextState, 'Removed the settled payment record.');
+  };
+
+  const getExpenseSplitLabel = (expense: Expense) => {
+    const mode = expense.splitMode ?? 'equal';
+    const memberNames = expense.splitBetween.map((id) => getMemberName(state.members, id));
+
+    if (mode === 'equal') return `Equal split between ${memberNames.join(', ')}`;
+
+    const splitDetails = expense.splitBetween
+      .map((memberId) => {
+        const value = expense.splitValues?.[memberId] ?? 0;
+        const suffix = mode === 'percentages' ? '%' : value === 1 ? ' share' : ' shares';
+        return `${getMemberName(state.members, memberId)} ${value}${suffix}`;
+      })
+      .join(', ');
+
+    return `${splitModeLabels[mode]}: ${splitDetails}`;
+  };
+
+  return (
+    <>
+      {groupMode && (
+        <GroupDialog mode={groupMode} owner={getUsernameFromUser(user)} groupName={activeGroupName}
+          state={state} onClose={() => setGroupMode(null)} onSave={saveGroupDialog} />
+      )}
+      <header className="page-heading group-heading">
+        <div>
+          <h1>{activeGroupName}</h1>
+          <p>{state.members.length} {state.members.length === 1 ? 'member' : 'members'} · {state.expenses.length} {state.expenses.length === 1 ? 'bill' : 'bills'} · {formatMoney(totalSpent, state.currency)} total</p>
+        </div>
+        <div className="button-row">
+          <button className="ghost-button" title="Refresh group" aria-label="Refresh group"
+            disabled={isCloudBusy || hasLocalChanges || refresh} onClick={() => setRefresh(true)}>
+            <RefreshCcw size={17} className={refresh ? 'spin' : ''} />
+          </button>
+          {canEdit && <>
+            <button className="ghost-button" disabled={isCloudBusy || Boolean(editing)} onClick={() => setGroupMode('manage')}>
+              <UsersRound size={17} /> Manage members
+            </button>
+            {hasLocalChanges && <button className="primary-button" disabled={isCloudBusy}
+              onClick={() => saveSelectedGroup(state, 'Group settings saved.')}><Save size={17} /> Save settings</button>}
+          </>}
+        </div>
+      </header>
+      {canEdit && <details className="group-settings">
+        <summary>Group settings</summary>
+        <div className="button-row">
           <label className="currency-select">
             <span>Currency</span>
             <select
               value={state.currency}
-              disabled={!canEdit}
+              disabled={!canEdit || isCloudBusy || Boolean(editing)}
               title={canEdit ? 'Change currency' : 'Guests cannot change the currency'}
               onChange={(event) => {
                 if (canEdit) setState((current) => ({ ...current, currency: event.target.value }));
@@ -1011,185 +823,40 @@ function App() {
               ))}
             </select>
           </label>
-          <button className="ghost-button logout-button" type="button" onClick={logout}>
-            <LogOut size={16} /> Logout
+          <button className="ghost-button" disabled={isCloudBusy} onClick={() => setGroupMode('copy')}>Save private copy</button>
+          <button className="danger-button" disabled={isCloudBusy} onClick={deleteActiveCloudGroup}>
+            <Trash2 size={16} /> Delete group
           </button>
         </div>
+      </details>}
+      {cloudStatus === 'success' && <span className="sr-only" role="status">{cloudMessage}</span>}
+      {cloudStatus === 'error' && <p role="alert" className="error-banner">{cloudMessage}</p>}
+      {error && <p role="alert" className="error-banner">{error}</p>}
+      <nav className="group-jump" aria-label="Group sections">
+        {['Bill', 'Debts', 'History'].map((label) => (
+          <button key={label} type="button" aria-label={`Jump to ${label.toLowerCase()}`} onClick={() => {
+            const section = document.getElementById(label.toLowerCase());
+            section?.focus({ preventScroll: true });
+            section?.scrollIntoView({ block: 'start' });
+          }}>{label === 'Bill' ? (editing ? 'Edit bill' : 'Add bill') : label}</button>
+        ))}
       </nav>
-
-      <section className="hero-card">
-        <div>
-          <p className="eyebrow">Simple shared expenses</p>
-          <h1>Track bills, split fairly, and settle up with fewer repayments.</h1>
-          <p className="hero-copy">
-            Add group members, record who paid, choose who shared the expense, and split bills equally, by shares,
-            or by custom percentages.
-          </p>
-        </div>
-        <div className="hero-stats">
-          <div className="stat-card">
-            <span>Total spent</span>
-            <strong>{formatMoney(totalSpent, state.currency)}</strong>
-          </div>
-          <div className="stat-card">
-            <span>Members</span>
-            <strong>{state.members.length}</strong>
-          </div>
-          <div className="stat-card">
-            <span>Expenses</span>
-            <strong>{state.expenses.length}</strong>
-          </div>
-        </div>
-      </section>
-
-            {/* <section className={`sync-card ${isSupabaseConfigured ? 'connected' : 'local-only'}`}>
-        <div className="sync-main">
-          <div className="sync-icon" aria-hidden="true">
-            {isSupabaseConfigured ? <Cloud size={22} /> : <CloudOff size={22} />}
-          </div>
-          <div>
-            <p className="panel-kicker">Cloud storage</p>
-            <h2>{isSupabaseConfigured ? 'Supabase account storage enabled' : 'Supabase storage not configured'}</h2>
-            <p>{cloudMessage}</p>
-            {isSupabaseConfigured ? (
-              <small>
-                Active bill set: <code>{activeGroupName}</code> · Last sync: {formatSyncTime(cloudUpdatedAt)}
-              </small>
-            ) : (
-              <small>Add Supabase env variables to enable save/load from the cloud.</small>
-            )}
-          </div>
-        </div>
-        <div className="sync-actions">
-          <button className="ghost-button" type="button" onClick={refreshGroupsFromCloud} disabled={!isSupabaseConfigured || isCloudBusy}>
-            {cloudStatus === 'loading' ? <Loader2 size={16} className="spin" /> : <RefreshCcw size={16} />}
-            Refresh list
-          </button>
-          <button className="primary-button" type="button" onClick={saveToCloud} disabled={!isSupabaseConfigured || isCloudBusy || !canEdit || !activeGroupId}>
-            {cloudStatus === 'saving' ? <Loader2 size={16} className="spin" /> : <Save size={16} />}
-            Save selected
-          </button>
-        </div>
-      </section> */}
-
-      <section className="panel full-width-panel bill-set-panel">
-        <div className="panel-header">
-          <div>
-            <p className="panel-kicker">Saved bill sets</p>
-            <h2><FolderOpen size={20} /> Select an expense set to view</h2>
-          </div>
-          <span className="pill">{cloudGroups.length} saved</span>
-        </div>
-
-        {canEdit ? (
-          <div className="bill-set-create">
-            <input
-              value={newGroupName}
-              onChange={(event) => setNewGroupName(event.target.value)}
-              placeholder="New bill set name, e.g. April house bills"
-              aria-label="New bill set name"
-            />
-            <button className="primary-button" type="button" onClick={createNewCloudGroup} disabled={!isSupabaseConfigured || isCloudBusy}>
-              <Plus size={16} /> Save as new set
-            </button>
-            <button className="danger-button" type="button" onClick={deleteActiveCloudGroup} disabled={!isSupabaseConfigured || isCloudBusy || !activeGroupId}>
-              <Trash2 size={16} /> Delete selected
-            </button>
-          </div>
-        ) : (
-          <p className="read-only-note">Login is required to create, save, or delete bill sets.</p>
-        )}
-
-        <div className="bill-set-list">
-          {cloudGroups.length ? (
-            cloudGroups.map((group) => (
-              <button
-                key={group.id}
-                type="button"
-                className={`bill-set-card ${activeGroupId === group.id ? 'active' : ''}`}
-                onClick={() => loadCloudGroup(group.id)}
-                disabled={isCloudBusy}
-              >
-                <div>
-                  <strong>{group.name}</strong>
-                  <span>
-                    {group.expenseCount} expense{group.expenseCount === 1 ? '' : 's'} · {group.memberCount} member{group.memberCount === 1 ? '' : 's'} · Updated {formatSyncTime(group.updatedAt)}
-                  </span>
-                </div>
-                <em>{formatMoney(group.totalSpent, group.currency)}</em>
-              </button>
-            ))
-          ) : (
-            <p className="empty-text">
-              {isSupabaseConfigured
-                ? 'No saved bill sets yet. Enter a name and click “Save as new set”.'
-                : 'Configure Supabase to list saved bill sets here.'}
-            </p>
-          )}
-        </div>
-      </section>
-
-      {error ? <div className="error-banner">{error}</div> : null}
-
       <section className="layout-grid">
         <div className="stacked-panels">
-          <section className="panel">
+          <section className="panel" id="bill" tabIndex={-1}>
             <div className="panel-header">
               <div>
-                <p className="panel-kicker">Step 1</p>
-                <h2><UsersRound size={20} /> Group members</h2>
-              </div>
-              <span className="pill">{state.members.length} people</span>
-            </div>
-
-            {canEdit ? (
-              <form className="inline-form" onSubmit={addMember}>
-                <input
-                  value={memberName}
-                  onChange={(event) => setMemberName(event.target.value)}
-                  placeholder="Enter member name"
-                  aria-label="Member name"
-                />
-                <button type="submit" className="primary-button">
-                  <Plus size={17} /> Add
-                </button>
-              </form>
-            ) : (
-              <p className="read-only-note">Login is required to add or remove members.</p>
-            )}
-
-            <div className="member-list">
-              {state.members.length ? (
-                state.members.map((member) => (
-                  <div key={member.id} className="member-chip">
-                    <span>{member.name}</span>
-                    {canEdit ? (
-                      <button onClick={() => removeMember(member.id)} aria-label={`Remove ${member.name}`}>
-                        <Trash2 size={15} />
-                      </button>
-                    ) : null}
-                  </div>
-                ))
-              ) : (
-                <p className="empty-text">No members yet. Add at least two people to start splitting bills.</p>
-              )}
-            </div>
-          </section>
-
-          <section className="panel">
-            <div className="panel-header">
-              <div>
-                <p className="panel-kicker">Step 2</p>
-                <h2><ReceiptText size={20} /> Add expense</h2>
+                <h2><ReceiptText size={20} /> {editing ? 'Edit expense' : 'Add expense'}</h2>
               </div>
               <span className="pill">{splitModeLabels[splitMode]}</span>
             </div>
 
-            {canEdit ? (
-              <form className="expense-form" onSubmit={addExpense}>
+            <form onSubmit={submitExpense}>
+              <fieldset className="expense-form" disabled={isCloudBusy || !canAddBill}>
               <label>
                 Description
                 <input
+                  ref={descriptionInput}
                   value={expenseDescription}
                   onChange={(event) => setExpenseDescription(event.target.value)}
                   placeholder="e.g. Dinner, fuel, hotel"
@@ -1200,7 +867,7 @@ function App() {
                 <label>
                   Amount ({state.currency})
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min="0"
                     step="0.01"
                     value={expenseAmount}
@@ -1233,11 +900,14 @@ function App() {
                   {(['equal', 'shares', 'percentages'] as SplitMode[]).map((mode) => (
                     <button
                       key={mode}
+                      aria-pressed={splitMode === mode}
+                      aria-label={splitModeLabels[mode]}
                       type="button"
                       className={`mode-card ${splitMode === mode ? 'active' : ''}`}
                       onClick={() => handleSplitModeChange(mode)}
                     >
-                      <strong>{splitModeLabels[mode]}</strong>
+                      <strong className="split-short">{mode === 'percentages' ? '%' : mode === 'shares' ? 'Shares' : 'Equal'}</strong>
+                      <strong className="split-long">{splitModeLabels[mode]}</strong>
                       <span>
                         {mode === 'equal'
                           ? 'Same amount each'
@@ -1289,7 +959,7 @@ function App() {
                         <span>{item.name}</span>
                         <div className="split-input-wrapper">
                           <input
-                            type="number"
+                            type="number" inputMode="decimal"
                             min="0"
                             step={splitMode === 'shares' ? '0.5' : '0.01'}
                             value={item.value}
@@ -1322,30 +992,25 @@ function App() {
               ) : null}
 
               <button type="submit" className="primary-button full-width-button">
-                <BadgeDollarSign size={18} /> Add bill
+                {editing ? <><Save size={18} /> Save changes</> : <><BadgeDollarSign size={18} /> Add bill</>}
               </button>
+              {editing && <button type="button" className="ghost-button" onClick={finishEdit}>Cancel edit</button>}
+              </fieldset>
+              {cloudStatus === 'saving' && <p role="status">Saving changes…</p>}
             </form>
-            ) : (
-              <div className="read-only-card">
-                <LockKeyhole size={28} />
-                <h3>Expense editing is locked</h3>
-                <p>Login to add bills, choose split shares or percentages, and save updates to Supabase.</p>
-              </div>
-            )}
           </section>
         </div>
 
         <div className="stacked-panels">
-          <section className="panel highlighted-panel">
+          <section className="panel highlighted-panel" id="debts" tabIndex={-1}>
             <div className="panel-header">
               <div>
-                <p className="panel-kicker">Step 3</p>
-                <h2><CheckCircle2 size={20} /> Settlement summary</h2>
+                <h2><CheckCircle2 size={20} /> {shouldSimplifyDebts ? 'Simplified debts' : 'Debts'}</h2>
               </div>
               <label className="toggle-row">
                 <input
                   type="checkbox"
-                  checked={shouldSimplifyDebts}
+                  disabled={!canEdit || isCloudBusy || Boolean(editing)} checked={shouldSimplifyDebts}
                   onChange={(event) => {
                     setState((current) => ({ ...current, simplifyDebts: event.target.checked }));
                   }}
@@ -1370,8 +1035,8 @@ function App() {
                           type="button"
                           className="primary-button mini-button"
                           onClick={() => markSettlementAsSettled(settlement)}
-                          disabled={!activeGroupId || !isSupabaseConfigured || isCloudBusy}
-                          title={!activeGroupId ? 'Select a saved bill set first' : 'Mark this amount as paid'}
+                          disabled={isCloudBusy}
+                          title="Mark this amount as paid"
                         >
                           <CheckCircle2 size={15} /> Settled
                         </button>
@@ -1411,11 +1076,50 @@ function App() {
         </div>
       </section>
 
+      <section className="panel full-width-panel" id="history" tabIndex={-1}>
+        <div className="panel-header">
+          <div>
+            <h2><ReceiptText size={20} /> Expenses</h2>
+          </div>
+          <span className="pill">{state.expenses.length} {state.expenses.length === 1 ? 'bill' : 'bills'}</span>
+        </div>
+
+        <div className="expense-list">
+          {state.expenses.length ? (
+            state.expenses.map((expense) => (
+              <article key={expense.id} className="expense-card">
+                <div>
+                  <h3>{expense.description}</h3>
+                  <p>
+                    Paid by <strong>{getMemberName(state.members, expense.paidBy)}</strong> · {getExpenseSplitLabel(expense)} · {expense.date}
+                  </p>
+                </div>
+                <div className="expense-card-actions">
+                  <strong>{formatMoney(expense.amount, state.currency)}</strong>
+                  {canAddBill && expense.createdBy === user.id && (
+                    <button className="edit-expense" title="Edit bill" disabled={isCloudBusy || Boolean(editing)}
+                      onClick={() => startEdit(expense)} aria-label={`Edit ${expense.description}`}>
+                      <Pencil size={16} />
+                    </button>
+                  )}
+                  {canEdit ? (
+                    <button disabled={isCloudBusy || editing?.original.id === expense.id} onClick={() => deleteExpense(expense.id)} aria-label={`Delete ${expense.description}`}>
+                      <Trash2 size={16} />
+                    </button>
+                  ) : null}
+                </div>
+              </article>
+            ))
+          ) : (
+            <p className="empty-text">No expenses yet. Add your first bill above.</p>
+          )}
+        </div>
+      </section>
+
       <section className="panel full-width-panel">
         <div className="panel-header">
           <div>
-            <p className="panel-kicker">Paid off</p>
-            <h2><CheckCircle2 size={20} /> Settled payments</h2>
+            <h2><CheckCircle2 size={20} /> Payment activity</h2>
           </div>
           <span className="pill">{state.settledPayments.length} settled</span>
         </div>
@@ -1433,7 +1137,7 @@ function App() {
                 <div className="expense-card-actions">
                   <strong>{formatMoney(payment.amount, state.currency)}</strong>
                   {canEdit ? (
-                    <button type="button" onClick={() => deleteSettledPayment(payment.id)} aria-label="Delete settled payment record">
+                    <button type="button" disabled={isCloudBusy} onClick={() => deleteSettledPayment(payment.id)} aria-label="Delete settled payment record">
                       <Trash2 size={16} />
                     </button>
                   ) : null}
@@ -1445,53 +1149,7 @@ function App() {
           )}
         </div>
       </section>
-
-      <section className="panel full-width-panel">
-        <div className="panel-header">
-          <div>
-            <p className="panel-kicker">History</p>
-            <h2>Expense activity</h2>
-          </div>
-          {canEdit ? (
-            <div className="button-row">
-              <button className="ghost-button" onClick={resetDemo}>
-                <RefreshCcw size={16} /> Load sample
-              </button>
-              <button className="danger-button" onClick={clearAll}>
-                <Trash2 size={16} /> Clear all
-              </button>
-            </div>
-          ) : (
-            <span className="pill muted-pill">Signed in</span>
-          )}
-        </div>
-
-        <div className="expense-list">
-          {state.expenses.length ? (
-            state.expenses.map((expense) => (
-              <article key={expense.id} className="expense-card">
-                <div>
-                  <h3>{expense.description}</h3>
-                  <p>
-                    Paid by <strong>{getMemberName(state.members, expense.paidBy)}</strong> · {getExpenseSplitLabel(expense)} · {expense.date}
-                  </p>
-                </div>
-                <div className="expense-card-actions">
-                  <strong>{formatMoney(expense.amount, state.currency)}</strong>
-                  {canEdit ? (
-                    <button onClick={() => deleteExpense(expense.id)} aria-label={`Delete ${expense.description}`}>
-                      <Trash2 size={16} />
-                    </button>
-                  ) : null}
-                </div>
-              </article>
-            ))
-          ) : (
-            <p className="empty-text">No expenses yet. Add your first bill above.</p>
-          )}
-        </div>
-      </section>
-    </main>
+    </>
   );
 }
 

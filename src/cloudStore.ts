@@ -1,10 +1,11 @@
-import type { AppState } from './types';
+import type { AppState, Expense, Member } from './types';
 import { defaultState, normalizeState } from './stateUtils';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
 
 type BillGroupRow = {
   id: string;
-  user_id?: string | null;
+  user_id: string | null;
+  shared_with: string[];
   name: string | null;
   currency: string | null;
   data: unknown;
@@ -13,6 +14,8 @@ type BillGroupRow = {
 };
 
 export type BillGroupSummary = {
+  ownerId: string | null;
+  shared: boolean;
   id: string;
   name: string;
   currency: string;
@@ -24,6 +27,7 @@ export type BillGroupSummary = {
 };
 
 export type CloudLoadResult = {
+  summary: BillGroupSummary;
   id: string;
   name: string;
   state: AppState;
@@ -36,6 +40,24 @@ function assertSupabaseReady() {
   }
 }
 
+// Another account can write arbitrary JSON through the API. Don't let one
+// malformed shared set prevent the recipient from opening their own sets.
+function isReadableGroup(row: BillGroupRow): boolean {
+  if (!row.shared_with.length) return true;
+  const data = row.data as Partial<AppState> | null;
+  const string = (value: unknown) => typeof value === 'string';
+  return /^[a-z]{3}$/i.test(row.currency ?? '') &&
+    Array.isArray(data?.members) && data.members.every(m =>
+      string(m?.id) && string(m.name) && (!m.accountId || string(m.accountId))) &&
+    Array.isArray(data.expenses) && data.expenses.every(e =>
+      string(e?.id) && string(e.description) && string(e.date) && string(e.paidBy) &&
+      Number.isFinite(e.amount) && Array.isArray(e.splitBetween) && e.splitBetween.every(string) &&
+      (!e.splitMode || ['equal', 'percentages', 'shares'].includes(e.splitMode)) &&
+      Object.values(e.splitValues ?? {}).every(Number.isFinite)) &&
+    Array.isArray(data.settledPayments) && data.settledPayments.every(p =>
+      string(p?.id) && string(p.from) && string(p.to) && string(p.date) && Number.isFinite(p.amount));
+}
+
 function toSummary(row: BillGroupRow): BillGroupSummary {
   const normalized = normalizeState(row.data);
 
@@ -45,6 +67,8 @@ function toSummary(row: BillGroupRow): BillGroupSummary {
     currency: row.currency || normalized.currency || defaultState.currency,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    ownerId: row.user_id,
+    shared: row.shared_with.length > 0,
     memberCount: normalized.members.length,
     expenseCount: normalized.expenses.length,
     totalSpent: normalized.expenses.reduce((total, expense) => total + expense.amount, 0),
@@ -56,11 +80,11 @@ export async function listBillGroupsFromCloud(): Promise<BillGroupSummary[]> {
 
   const { data, error } = await supabase!
     .from('bill_groups')
-    .select('id, name, currency, data, created_at, updated_at')
+    .select('id, user_id, shared_with, name, currency, data, created_at, updated_at')
     .order('updated_at', { ascending: false });
 
   if (error) throw new Error(error.message);
-  return ((data ?? []) as BillGroupRow[]).map(toSummary);
+  return ((data ?? []) as BillGroupRow[]).filter(isReadableGroup).map(toSummary);
 }
 
 export async function loadBillGroupFromCloud(groupId: string): Promise<CloudLoadResult | null> {
@@ -68,7 +92,7 @@ export async function loadBillGroupFromCloud(groupId: string): Promise<CloudLoad
 
   const { data, error } = await supabase!
     .from('bill_groups')
-    .select('id, name, currency, data, created_at, updated_at')
+    .select('id, user_id, shared_with, name, currency, data, created_at, updated_at')
     .eq('id', groupId)
     .maybeSingle();
 
@@ -76,9 +100,11 @@ export async function loadBillGroupFromCloud(groupId: string): Promise<CloudLoad
   if (!data) return null;
 
   const row = data as BillGroupRow;
+  if (!isReadableGroup(row)) throw new Error('This shared bill set contains invalid data.');
   const normalized = normalizeState(row.data);
 
   return {
+    summary: toSummary(row),
     id: row.id,
     name: row.name || 'Untitled bill set',
     state: {
@@ -87,6 +113,17 @@ export async function loadBillGroupFromCloud(groupId: string): Promise<CloudLoad
     },
     updatedAt: row.updated_at,
   };
+}
+
+export async function writeGroupBill(groupId: string, bill: Expense, currency: string, original: Expense | null) {
+  assertSupabaseReady();
+  const { data, error } = await supabase!.rpc('write_group_bill', {
+    original_bill: original,
+    group_id: groupId, bill, expected_currency: currency,
+  });
+  if (error) throw new Error(error.message);
+  const row = data as BillGroupRow;
+  return { summary: toSummary(row), state: normalizeState(row.data) };
 }
 
 export async function createBillGroupInCloud(name: string, state: AppState, userId: string): Promise<CloudLoadResult> {
@@ -100,16 +137,18 @@ export async function createBillGroupInCloud(name: string, state: AppState, user
       name,
       currency: state.currency,
       data: state,
+      shared_with: sharedAccountIds(state),
       created_at: now,
       updated_at: now,
     })
-    .select('id, name, currency, data, created_at, updated_at')
+    .select('id, user_id, shared_with, name, currency, data, created_at, updated_at')
     .single();
 
   if (error) throw new Error(error.message);
 
   const row = data as BillGroupRow;
   return {
+    summary: toSummary(row),
     id: row.id,
     name: row.name || name,
     state: normalizeState(row.data),
@@ -117,7 +156,7 @@ export async function createBillGroupInCloud(name: string, state: AppState, user
   };
 }
 
-export async function saveBillGroupToCloud(groupId: string, name: string, state: AppState): Promise<string | null> {
+export async function saveBillGroupToCloud(groupId: string, name: string, state: AppState, lastUpdated: string | null): Promise<string | null> {
   assertSupabaseReady();
 
   const { data, error } = await supabase!
@@ -126,14 +165,17 @@ export async function saveBillGroupToCloud(groupId: string, name: string, state:
       name,
       currency: state.currency,
       data: state,
+      shared_with: sharedAccountIds(state),
       updated_at: new Date().toISOString(),
     })
     .eq('id', groupId)
+    .eq('updated_at', lastUpdated)
     .select('updated_at')
-    .single();
+    .maybeSingle();
 
   if (error) throw new Error(error.message);
-  return (data as { updated_at: string | null } | null)?.updated_at ?? null;
+  if (!data) throw new Error('This bill set changed or is no longer available. Reload it before saving.');
+  return data.updated_at;
 }
 
 export async function deleteBillGroupFromCloud(groupId: string): Promise<void> {
@@ -142,4 +184,36 @@ export async function deleteBillGroupFromCloud(groupId: string): Promise<void> {
   const { error } = await supabase!.from('bill_groups').delete().eq('id', groupId);
 
   if (error) throw new Error(error.message);
+}
+
+function sharedAccountIds(state: AppState) {
+  return state.members.flatMap(member => member.accountId ? [member.accountId] : []);
+}
+
+export async function findAccount(handle: string): Promise<Member> {
+  assertSupabaseReady();
+  const { data, error } = await supabase!.rpc('find_splitmate_account', { handle }).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) throw new Error('No account found. Check the exact username.');
+  const account = data as { id: string; username: string };
+  return { id: crypto.randomUUID(), name: account.username, accountId: account.id };
+}
+
+export async function listUsernames(): Promise<string[]> {
+  assertSupabaseReady();
+  const names: string[] = [];
+  // Supabase limits rows per response. Continue until the directory is exhausted.
+  const pageSize = 500;
+  while (true) {
+    const { data, error, count } = await supabase!
+      .rpc('list_splitmate_usernames', {}, { count: 'exact' })
+      .order('username')
+      .range(names.length, names.length + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const rows = data as { username: string }[];
+    if (!rows.length) break;
+    names.push(...rows.map(row => row.username));
+    if (count !== null && names.length >= count) break;
+  }
+  return [...new Set(names)];
 }
