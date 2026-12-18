@@ -54,14 +54,7 @@ export async function registerWithUsername(username: string, password: string) {
 
   if (error) throw new Error(error.message);
 
-  if (data.user) {
-    const { error: profileError } = await supabase!
-      .from('profiles')
-      .upsert({ id: data.user.id, username: normalizedUsername }, { onConflict: 'id' });
-
-    if (profileError) throw new Error(profileError.message);
-  }
-
+  // The auth.users insert trigger creates the profile in the signup transaction.
   return data;
 }
 
@@ -78,6 +71,17 @@ export async function loginWithUsername(username: string, password: string) {
 
   if (error) throw new Error(error.message);
   return data;
+}
+
+export async function hasProfile(userId: string) {
+  assertSupabaseReady();
+  const { data, error } = await supabase!
+    .from('profiles')
+    .select('id')
+    .eq('id', userId)
+    .maybeSingle();
+  if (error) throw new Error('Unable to verify your account. Please try again.');
+  return data !== null;
 }
 
 export async function logoutCurrentUser() {

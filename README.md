@@ -85,6 +85,7 @@ Open the Supabase SQL Editor and run the following files in order. Skip the init
 3. [Account directory migration](supabase/migrations/20261218020000_account_directory.sql)
 4. [Member bill migration](supabase/migrations/20261218030000_group_member_bills.sql)
 5. [Bill creator migration](supabase/migrations/20261218040000_bill_creators.sql)
+6. [Require an active profile](supabase/migrations/20261218050000_require_profile.sql)
 
 Apply the migrations before deploying the updated app. If you manage migrations through the Supabase CLI, run `supabase db push` from the project root with the intended project linked. Choose one method.
 
@@ -94,7 +95,17 @@ Profiles remain private. Signed-in users can list other registered SplitMate use
 
 Existing rows created before the auth version may have `user_id = null`. They will not be visible to any user after RLS is enabled unless you assign them to a real Supabase Auth user ID.
 
-### 4. Add environment variables
+### 4. Require a profile for login
+
+After applying migration 6, enable **Authentication → Hooks → Custom Access Token** in Supabase. Choose the Postgres function `public.splitmate_access_token_hook`. If you already use a custom access token hook, merge the profile check into that function to preserve its existing claims. See the [Supabase hook guide](https://supabase.com/docs/guides/auth/auth-hooks/custom-access-token-hook).
+
+New SplitMate accounts get a profile automatically at signup. Deploy the updated app with this migration because older builds try to write profiles from the browser. Missing profiles are intentionally left missing.
+
+Removing a row from `public.profiles` disables that account's access to SplitMate group data, even with an existing token. The hook also rejects new tokens for `@splitmate.local` accounts without profiles. Other members retain access to shared groups. Restoring the same profile ID and username as an administrator restores access.
+
+**Avoid deleting an Auth user to suspend access.** The foreign key on `bill_groups.user_id` cascades deletion to all groups the user owns.
+
+### 5. Add environment variables
 
 Copy `.env.example` to `.env.local`:
 

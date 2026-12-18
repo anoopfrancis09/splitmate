@@ -30,7 +30,7 @@ import {
 } from './cloudStore';
 import { currencyOptions, formatMoney } from './money';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
-import { loginWithUsername, logoutCurrentUser, normalizeUsername, registerWithUsername, type AuthMode } from './auth';
+import { hasProfile, loginWithUsername, logoutCurrentUser, normalizeUsername, registerWithUsername, type AuthMode } from './auth';
 import {
   calculateBalances,
   calculatePairwiseSettlements,
@@ -87,6 +87,80 @@ function groupFromLocation() {
   return window.location.hash.match(/^#\/groups\/([^/]+)$/)?.[1] ?? null;
 }
 
+// Keep credentials local to this form. Unmounting it discards both values.
+function AuthForm({ mode, error, onSubmit }: {
+  mode: AuthMode;
+  error: string;
+  onSubmit: (username: string, password: string) => Promise<void>;
+}) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [focused, setFocused] = useState<'username' | 'password' | null>(null);
+  const [generation, setGeneration] = useState(0);
+
+  useEffect(() => {
+    const resetRestoredForm = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      setUsername('');
+      setPassword('');
+      setFocused(null);
+      // Replace the DOM inputs too, in case the browser restored their values.
+      setGeneration(value => value + 1);
+    };
+    window.addEventListener('pageshow', resetRestoredForm);
+    return () => window.removeEventListener('pageshow', resetRestoredForm);
+  }, []);
+
+  return (
+    <form key={generation} className="login-form" autoComplete="off" onSubmit={event => {
+      event.preventDefault();
+      void onSubmit(username, password);
+    }}>
+      <label>
+        Username
+        <div className="password-input">
+          <LogIn size={18} />
+          <input
+            type="text"
+            value={username}
+            placeholder="Enter your username"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            readOnly={focused !== 'username'}
+            onPointerDown={() => setFocused('username')}
+            onFocus={() => setFocused('username')}
+            onBlur={() => setFocused(null)}
+            onChange={event => setUsername(normalizeUsername(event.target.value))}
+          />
+        </div>
+      </label>
+      <label>
+        Password
+        <div className="password-input">
+          <LockKeyhole size={18} />
+          <input
+            type="password"
+            value={password}
+            placeholder={mode === 'login' ? 'Enter your password' : 'Create a password'}
+            autoComplete={mode === 'login' ? 'off' : 'new-password'}
+            readOnly={focused !== 'password'}
+            onPointerDown={() => setFocused('password')}
+            onFocus={() => setFocused('password')}
+            onBlur={() => setFocused(null)}
+            onChange={event => setPassword(event.target.value)}
+          />
+        </div>
+      </label>
+      {error && <div className="error-banner compact" role="alert">{error}</div>}
+      <button type="submit" className="primary-button full-width-button"
+        disabled={!isSupabaseConfigured || !username || !password}>
+        <LogIn size={18} /> {mode === 'login' ? 'Login' : 'Register'}
+      </button>
+    </form>
+  );
+}
+
 function App() {
   const [groupId, setGroupId] = useState(groupFromLocation);
   const [logoutError, setLogoutError] = useState('');
@@ -106,48 +180,76 @@ function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
-  const [authUsername, setAuthUsername] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
   const [authError, setAuthError] = useState('');
 
   useEffect(() => {
-    let mounted = true;
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
 
-    async function initialiseSession() {
-      if (!isSupabaseConfigured || !supabase) {
+    const client = supabase;
+    let revision = 0;
+    let candidate: User | null = null;
+    let timer: number | undefined;
+
+    async function verify(account: User, request: number) {
+      try {
+        const active = await hasProfile(account.id);
+        if (request !== revision) return;
+        if (active) {
+          setUser(account);
+          setAuthError('');
+        } else {
+          setUser(null);
+          setAuthMode('login');
+          setAuthError('This account is disabled. Contact the app administrator.');
+          await client.auth.signOut({ scope: 'local' });
+        }
+      } catch (err) {
+        if (request !== revision) return;
+        setUser(null);
+        setAuthError(getErrorMessage(err));
+      } finally {
+        if (request === revision) setAuthLoading(false);
+      }
+    }
+
+    // INITIAL_SESSION also covers persisted sessions. Defer database calls
+    // until Supabase has released the auth callback's session lock.
+    const { data: listener } = client.auth.onAuthStateChange((event, session) => {
+      const request = ++revision;
+      window.clearTimeout(timer);
+      candidate = session?.user ?? null;
+      if (!candidate) {
+        setUser(null);
         setAuthLoading(false);
+        if (event === 'SIGNED_OUT') {
+          setAuthMode('login');
+          window.location.hash = '/';
+        }
         return;
       }
-
-      const { data } = await supabase.auth.getSession();
-      if (mounted) {
-        setUser(data.session?.user ?? null);
-        setAuthLoading(false);
-      }
-    }
-
-    initialiseSession();
-
-    if (!isSupabaseConfigured || !supabase) {
-      return () => {
-        mounted = false;
-      };
-    }
-
-    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
-      setUser(session?.user ?? null);
-      setAuthLoading(false);
-      if (!session?.user && event === 'SIGNED_OUT') window.location.hash = '/';
+      const account = candidate;
+      setUser(current => current?.id === account.id ? current : null);
+      timer = window.setTimeout(() => void verify(account, request), 0);
     });
 
+    const recheck = () => {
+      if (candidate && !document.hidden) void verify(candidate, ++revision);
+    };
+    window.addEventListener('focus', recheck);
+    const interval = window.setInterval(recheck, 60_000);
     return () => {
-      mounted = false;
+      revision++;
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      window.removeEventListener('focus', recheck);
       listener.subscription.unsubscribe();
     };
   }, []);
 
-  const handleAuthSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const handleAuthSubmit = async (authUsername: string, authPassword: string) => {
     setAuthError('');
 
     try {
@@ -157,8 +259,6 @@ function App() {
       } else {
         await loginWithUsername(authUsername, authPassword);
       }
-      setAuthUsername('');
-      setAuthPassword('');
       setLogoutError('');
     } catch (authSubmitError) {
       setAuthError(getErrorMessage(authSubmitError));
@@ -170,8 +270,6 @@ function App() {
   const logout = async () => {
     try {
       await logoutCurrentUser();
-      setAuthUsername('');
-      setAuthPassword('');
       setAuthError('');
       setLogoutError('');
     } catch (logoutError) {
@@ -224,39 +322,7 @@ function App() {
             <div className="error-banner compact">Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY before using account login.</div>
           ) : null}
 
-          <form className="login-form" onSubmit={handleAuthSubmit}>
-            <label>
-              Username
-              <div className="password-input">
-                <LogIn size={18} />
-                <input
-                  type="text"
-                  value={authUsername}
-                  onChange={(event) => setAuthUsername(normalizeUsername(event.target.value))}
-                  placeholder="e.g. johndoe"
-                  autoComplete="username"
-                />
-              </div>
-            </label>
-            <label>
-              Password
-              <div className="password-input">
-                <LockKeyhole size={18} />
-                <input
-                  type="password"
-                  value={authPassword}
-                  onChange={(event) => setAuthPassword(event.target.value)}
-                  placeholder={authMode === 'login' ? 'Enter your password' : 'Create a password'}
-                  autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
-                />
-              </div>
-            </label>
-            {authError ? <div className="error-banner compact">{authError}</div> : null}
-            <button type="submit" className="primary-button full-width-button" disabled={authLoading || !isSupabaseConfigured}>
-              {authLoading ? <Loader2 size={18} className="spin" /> : <LogIn size={18} />}
-              {authMode === 'login' ? 'Login' : 'Register'}
-            </button>
-          </form>
+          <AuthForm key={authMode} mode={authMode} error={authError} onSubmit={handleAuthSubmit} />
 
           <button
             type="button"
