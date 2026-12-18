@@ -916,6 +916,8 @@ svg { flex-shrink: 0; }
 .page-heading .button-row { gap: 6px; justify-content: start; }
 .page-heading button { min-width: 44px; padding: 0 10px; }
 .group-heading .button-row { width: 100%; }
+.group-heading :is(.manage-members, .danger-button) { flex: 1 0 auto; padding-inline: 6px; }
+.group-heading :is(.manage-members, .danger-button) svg { display: none; }
 .expense-card, .settled-payment-card { flex-direction: column; align-items: stretch; gap: 10px; }
 .expense-card-actions strong { margin-right: auto; }
 .settlement-card { align-items: stretch; }
@@ -973,6 +975,8 @@ svg { flex-shrink: 0; }
   .bill-set-card { grid-template-columns: auto minmax(0, 1fr) auto auto; padding: 20px; gap: 16px; }
   .bill-set-card svg:first-child, .bill-set-card svg:last-child, .bill-set-card em { grid-area: auto; }
   .group-heading .button-row { width: auto; }
+  .group-heading :is(.manage-members, .danger-button) { flex: none; padding-inline: 12px; }
+  .group-heading :is(.manage-members, .danger-button) svg { display: block; }
   .expense-card, .settled-payment-card, .settlement-card {
     flex-direction: row;
     align-items: center;

@@ -181,9 +181,15 @@ export async function saveBillGroupToCloud(groupId: string, name: string, state:
 export async function deleteBillGroupFromCloud(groupId: string): Promise<void> {
   assertSupabaseReady();
 
-  const { error } = await supabase!.from('bill_groups').delete().eq('id', groupId);
+  const { data, error } = await supabase!
+    .from('bill_groups')
+    .delete()
+    .eq('id', groupId)
+    .select('id')
+    .maybeSingle();
 
   if (error) throw new Error(error.message);
+  if (!data) throw new Error('The group is unavailable or you do not have permission to delete it.');
 }
 
 function sharedAccountIds(state: AppState) {

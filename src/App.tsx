@@ -515,7 +515,7 @@ function GroupPage({ initial, user }: { initial: CloudLoadResult; user: User }) 
 
   const deleteActiveCloudGroup = async () => {
     if (!requireEditor('Please login to delete saved bill sets.')) return;
-    const confirmed = window.confirm(`Delete “${activeGroupName}” from Supabase? This cannot be undone.`);
+    const confirmed = window.confirm(`Delete “${activeGroupName}” and all its bills and payments for everyone? This cannot be undone.`);
     if (!confirmed) return;
 
     try {
@@ -795,8 +795,11 @@ function GroupPage({ initial, user }: { initial: CloudLoadResult; user: User }) 
             <RefreshCcw size={17} className={refresh ? 'spin' : ''} />
           </button>
           {canEdit && <>
-            <button className="ghost-button" disabled={isCloudBusy || Boolean(editing)} onClick={() => setGroupMode('manage')}>
+            <button className="ghost-button manage-members" disabled={isCloudBusy || Boolean(editing)} onClick={() => setGroupMode('manage')}>
               <UsersRound size={17} /> Manage members
+            </button>
+            <button className="danger-button" type="button" disabled={isCloudBusy} onClick={deleteActiveCloudGroup}>
+              <Trash2 size={16} /> Delete group
             </button>
             {hasLocalChanges && <button className="primary-button" disabled={isCloudBusy}
               onClick={() => saveSelectedGroup(state, 'Group settings saved.')}><Save size={17} /> Save settings</button>}
@@ -824,9 +827,6 @@ function GroupPage({ initial, user }: { initial: CloudLoadResult; user: User }) 
             </select>
           </label>
           <button className="ghost-button" disabled={isCloudBusy} onClick={() => setGroupMode('copy')}>Save private copy</button>
-          <button className="danger-button" disabled={isCloudBusy} onClick={deleteActiveCloudGroup}>
-            <Trash2 size={16} /> Delete group
-          </button>
         </div>
       </details>}
       {cloudStatus === 'success' && <span className="sr-only" role="status">{cloudMessage}</span>}
